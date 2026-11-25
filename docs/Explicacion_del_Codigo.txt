@@ -1,0 +1,347 @@
+=====================================================================
+ EXPLICACIÓN DEL CÓDIGO - PROYECTO FINAL: MONITOR DE TEMPERATURA IoT
+ App Android: MonitorTemp (Java + XML)
+ Backend:     backend/app.py (Python + Flask + SQLite)
+ Placa:       ESP32_MonitorTemp.ino (ESP32-C6)
+=====================================================================
+
+LA IDEA EN CORTO
+----------------
+Son TRES programas que platican por Wi-Fi usando HTTP (lo mismo que usa
+una página web):
+
+  ESP32  --->  BACKEND (la PC)  <---  APP ANDROID
+               guarda todo en
+               la base de datos
+
+  - La ESP32 cada 5 segundos le dice al backend: "soy el dispositivo 1 y
+    tengo 31.5 grados". El backend lo guarda y le contesta "1" o "0"
+    (prende o apaga tu LED).
+  - La app NUNCA habla directo con la ESP32. Le pregunta todo al backend:
+    "¿cuál es la última temperatura?", "cambia el límite a 28",
+    "prende el LED". El backend guarda la orden y la ESP32 la recoge en
+    su siguiente envío.
+
+¿POR QUÉ HTTP Y NO MQTT?
+  El PDF acepta los dos. HTTP no necesita instalar un broker ni
+  librerías extra: la ESP32 trae HTTPClient y Android trae
+  HttpURLConnection. Es lo más simple.
+
+¿POR QUÉ SQLITE Y NO MYSQL?
+  SQLite es una base de datos SQL de verdad, pero vive en un solo
+  archivo (monitor.db) y viene incluida en Python. No hay que instalar
+  ni configurar un servidor. Se usa el mismo SQL (CREATE TABLE, SELECT,
+  INSERT...). Si después se quiere MySQL, solo cambia la conexión.
+
+PALABRAS QUE VAN A SALIR
+  - API REST: un conjunto de "direcciones" (rutas) a las que la app le
+    pide o manda cosas. Ej. GET /api/dispositivos = "dame mis
+    dispositivos".
+  - GET = pedir, POST = crear/mandar, PUT = cambiar, DELETE = borrar.
+  - JSON: el formato del texto que viajan, ej. {"nombre":"Sala"}.
+  - Token: un código largo que el backend te da al iniciar sesión. La
+    app lo manda en cada petición para demostrar quién eres (como una
+    pulsera de evento).
+
+
+=====================================================================
+ PARTE 1: EL BACKEND  (backend/app.py)
+=====================================================================
+
+ARRIBA DEL ARCHIVO
+  load_dotenv() lee el archivo .env. De ahí salen DEVICE_KEY (la clave
+  que debe mandar la ESP32) y PUERTO. Así la clave no queda escrita en
+  el código ni se sube a GitHub (por eso existe .env.example, que es
+  solo una plantilla sin la clave real).
+
+  app = Flask(__name__) crea el servidor.
+
+FUNCIONES DE AYUDA
+  conectar()       abre monitor.db. row_factory hace que puedas leer
+                   columnas por nombre: fila["nombre"].
+  crear_tablas()   ejecuta schema.sql. Por los "IF NOT EXISTS" no pasa
+                   nada si las tablas ya estaban.
+  ahora()          la fecha y hora actual como texto.
+  en_linea(...)    compara la última vez que la ESP32 mandó datos con
+                   la hora actual. Si fue hace menos de 15 s -> en línea.
+                   (La ESP32 manda cada 5 s, así que si falla 3 veces
+                   seguidas se considera desconectada.)
+  usuario_actual() lee el encabezado "Authorization" (el token) y busca
+                   qué usuario lo tiene. Si no hay -> None -> la ruta
+                   contesta 401 "No autorizado".
+  buscar_dispositivo(id, usuario)  busca el dispositivo PERO solo si es
+                   de ese usuario. Así nadie ve o cambia lo de otro.
+
+LAS RUTAS (@app.route)
+  Cada @app.route dice "cuando llegue una petición a esta dirección con
+  este método, ejecuta esta función". jsonify(...) convierte un
+  diccionario de Python a JSON. El número después de la coma (400, 401,
+  201...) es el código HTTP: 200 = bien, 201 = creado, 400 = datos
+  malos, 401 = no autorizado, 404 = no existe.
+
+  /api/registro (POST)
+    Valida que haya nombre, que el correo tenga @ y la contraseña 6+
+    caracteres. Revisa que el correo no exista. Guarda la contraseña con
+    generate_password_hash: NO se guarda "123456", se guarda un hash
+    (un revoltijo que no se puede regresar). Eso es la "protección de
+    credenciales".
+
+  /api/login (POST)
+    Busca el correo y compara con check_password_hash. Si está bien,
+    crea un token nuevo con uuid4 (un código aleatorio), lo guarda en el
+    usuario y se lo regresa a la app.
+
+  /api/dispositivos (GET)
+    Regresa la lista de dispositivos del usuario con "en_linea".
+
+  /api/dispositivos (POST)
+    Agrega uno nuevo y regresa su id (cur.lastrowid). Ese id se pone en
+    la ESP32.
+
+  /api/dispositivos/<id> (DELETE)
+    Borra primero sus mediciones y alertas y luego el dispositivo.
+
+  /api/dispositivos/<id> (GET)
+    Junta todo lo que muestra la pantalla de detalle:
+      - la última medición (ORDER BY id DESC LIMIT 1 = la más nueva)
+      - estadísticas con SQL: MIN, MAX, AVG y COUNT
+      - la última alerta
+      - límite, LED y estado de conexión
+
+  /api/dispositivos/<id>/mediciones (GET)
+    Las últimas 20. Se piden de la más nueva a la más vieja y luego
+    lista.reverse() las voltea para que la gráfica vaya de izquierda
+    (viejo) a derecha (nuevo).
+
+  /limite (PUT) y /led (PUT)
+    Validan el valor y hacen UPDATE en la tabla dispositivos.
+
+  /api/esp32/medicion (POST)  <- ESTA ES LA QUE USA LA PLACA
+    1. Revisa que la "clave" sea igual a DEVICE_KEY (si no, 401).
+    2. Revisa que la temperatura sea número.
+    3. Guarda la medición y actualiza ultima_conexion (para el estado).
+    4. REGLA DE NEGOCIO: si temperatura > límite, guarda una alerta.
+    5. Contesta solo "1" o "0" (el estado del LED). Se contesta texto
+       simple y no JSON para que la ESP32 no tenga que "leer" JSON.
+
+  Al final:
+    app.run(host="0.0.0.0") hace que el servidor acepte conexiones de
+    otros aparatos de la red (celular y ESP32), no solo de la misma PC.
+
+schema.sql
+  Las 4 tablas: usuarios, dispositivos, mediciones y alertas.
+  FOREIGN KEY indica de quién es cada cosa: un dispositivo pertenece a
+  un usuario; una medición y una alerta pertenecen a un dispositivo.
+
+simulador.py
+  Hace exactamente lo que la ESP32 pero desde la PC: cada 5 s inventa
+  una temperatura (la anterior +- 1 grado) y la manda a
+  /api/esp32/medicion. Sirve para probar sin la placa.
+
+
+=====================================================================
+ PARTE 2: LA ESP32-C6  (ESP32_MonitorTemp.ino)
+=====================================================================
+
+  Arriba van los datos que tú cambias: Wi-Fi, IP de la PC, el ID del
+  dispositivo y la clave.
+
+  setup()
+    - pinMode(RGB_BUILTIN, OUTPUT): el LED integrado como salida (el
+      mismo de la práctica de Bluetooth).
+    - WiFi.begin(...) y un while que espera hasta conectarse.
+
+  loop()  (se repite cada 5 s por el delay(5000))
+    - temperatureRead() lee el sensor de temperatura que trae el propio
+      chip. Por eso marca más que el ambiente: el chip se calienta.
+      Si después se conecta un DHT11 o similar, solo se cambia esta
+      línea.
+    - Arma el JSON a mano juntando textos:
+        {"dispositivo_id":1,"clave":"...","temperatura":31.5}
+    - HTTPClient manda el POST. http.POST(json) regresa el código
+      (200 = bien, -1 = no llegó al servidor).
+    - Si fue 200, lee la respuesta: "1" -> prende el LED, "0" -> apaga.
+    - Si se cae el Wi-Fi, WiFi.reconnect().
+
+  Por eso el control del LED tarda hasta 5 s: la ESP32 se entera de la
+  orden en su siguiente envío.
+
+
+=====================================================================
+ PARTE 3: LA APP ANDROID
+=====================================================================
+
+AndroidManifest.xml
+  - <uses-permission INTERNET>: sin esto la app no puede usar la red.
+  - android:usesCleartextTraffic="true": Android bloquea por defecto
+    las direcciones http:// (sin "s"). Como el backend es local y usa
+    http, hay que permitirlo.
+  - Las 3 pantallas. LoginActivity tiene el intent-filter LAUNCHER, por
+    eso es la que abre primero.
+
+-------------------------------------
+Api.java  (la clase que habla con el backend)
+-------------------------------------
+  Tiene dos variables "static" (compartidas por toda la app):
+    servidor -> "http://192.168.1.100:5000"
+    token    -> el que dio el login
+
+  peticion(metodo, ruta, json) es la única función. Todas las pantallas
+  la usan. Paso a paso:
+    1. Arma la URL: servidor + ruta.
+    2. HttpURLConnection abre la conexión. setRequestMethod pone GET,
+       POST, PUT o DELETE. Timeouts de 5 s para no quedarse esperando
+       para siempre.
+    3. Pone los encabezados: Content-Type (que mandamos JSON) y
+       Authorization (el token).
+    4. Si hay json, lo escribe con getOutputStream().
+    5. getResponseCode() da el código. Si es menor a 400 lee la
+       respuesta normal; si no, lee la de error.
+    6. Lee la respuesta línea por línea con BufferedReader y la junta en
+       un StringBuilder.
+    7. Si el código fue de error, saca el mensaje "error" del JSON y
+       lanza una Exception con él. Así la pantalla puede mostrar
+       "Correo o contrasena incorrectos" directamente.
+    8. Si no hubo conexión (IOException), lanza "No hay conexion con el
+       servidor". Esto cubre el requisito de manejar cuando la red no
+       está disponible.
+
+  IMPORTANTE: Android NO deja usar internet en el hilo principal (el de
+  la pantalla). Por eso en las pantallas siempre se ve:
+      new Thread(() -> { ...peticion... }).start();
+  y para cambiar algo de la pantalla desde ese hilo:
+      runOnUiThread(() -> { ...setText... });
+
+-------------------------------------
+LoginActivity.java + activity_login.xml
+-------------------------------------
+  Layout: un ScrollView (para que se pueda bajar si sale el teclado) con
+  campos de IP, nombre, correo, contraseña, botones Entrar y
+  Registrarme, y un TextView para mensajes.
+
+  SharedPreferences "sesion" guarda datos pequeños aunque cierres la app
+  (igual que en la práctica de Login): la IP, el token y el nombre.
+
+  onCreate:
+    - Pone la última IP usada en el campo.
+    - Si ya hay un token guardado, entra directo a Dispositivos (no
+      pide login otra vez).
+
+  validar(esRegistro): revisa que haya IP, nombre (solo si es
+  registro), que el correo tenga @ y la contraseña 6+. Arma
+  Api.servidor = "http://" + ip + ":5000".
+
+  registrar(): manda nombre, correo y password a /api/registro.
+  entrar(): manda correo y password a /api/login, guarda el token y
+  abre DispositivosActivity. finish() cierra el login para que el botón
+  atrás no regrese a él.
+
+  JSONObject: json.put("correo", ...) va armando {"correo": "..."} y
+  json.toString() lo vuelve texto para mandarlo.
+
+-------------------------------------
+DispositivosActivity.java + activity_dispositivos.xml
+-------------------------------------
+  Layout: saludo, campos nombre/ubicación, botones Agregar, Actualizar,
+  Salir y un ListView.
+
+  ListView + ArrayAdapter: el adaptador toma la lista "textos" y la
+  dibuja con un diseño que ya trae Android (simple_list_item_1). La
+  lista "ids" va en paralelo: en la posición 0 de textos está el texto
+  del dispositivo cuyo id está en la posición 0 de ids.
+
+  onResume(): se llama cada vez que la pantalla vuelve a verse (al
+  abrir y al regresar del detalle), así la lista siempre está al día.
+
+  cargar(): GET /api/dispositivos. JSONArray es una lista JSON; con un
+  for se recorre y por cada uno se arma "ID 1 - Sala (Casa) / En linea".
+  Luego notifyDataSetChanged() avisa al ListView que redibuje.
+
+  agregar(): POST con nombre y ubicación. Muestra el ID nuevo con un
+  Toast porque ese ID se pone en la ESP32.
+
+  Click en un elemento: abre DetalleActivity y le pasa el id con
+  intent.putExtra("id", ...).
+  Mantener presionado (igual que en Notas Secretas): pregunta con un
+  AlertDialog y si dices Eliminar hace DELETE. return true = "ya
+  atendí el long click".
+
+  salir(): borra el token guardado y regresa al login.
+
+-------------------------------------
+DetalleActivity.java + activity_detalle.xml
+-------------------------------------
+  Es la pantalla principal del proyecto.
+
+  Actualización automática:
+    Handler + Runnable "tarea": la tarea llama cargar() y luego se vuelve
+    a programar a sí misma en 3000 ms con postDelayed. Así se repite
+    cada 3 s.
+    onResume la arranca y onPause la detiene (para que no siga pidiendo
+    datos cuando sales de la pantalla).
+
+  cargar(): en un hilo pide el detalle y el historial. Si falla, el
+  estado dice "Sin conexion con el servidor" en gris.
+
+  mostrar(d, historial): pone todo en pantalla:
+    - Estado: verde "En linea" o rojo "Desconectado - ultimo dato...".
+      (RF10)
+    - Temperatura grande y estadísticas min/max/promedio. (RF05, RF06)
+      d.isNull("temperatura") es para cuando aún no hay datos (el
+      backend manda null).
+    - Recomendación (extra 1): un if que compara con el límite.
+    - Alerta (RF08): si hay alerta se muestra en rojo. El Toast solo
+      sale cuando la alerta es NUEVA (diferente a ultimaAlerta), si no,
+      saldría cada 3 s.
+    - Límite: solo se pone en el campo la primera vez (primeraCarga),
+      si no, cada 3 s borraría lo que estás escribiendo.
+    - Botón LED: cambia su texto según el estado actual.
+    - Gráfica: pasa la lista de temperaturas a GraficaView.
+    - Historial: un for de atrás para adelante para mostrar arriba la
+      más nueva.
+    - Arma el texto "reporte" para compartir.
+
+  guardarLimite() (RF07): Double.parseDouble convierte el texto a
+  número; si no es número, NumberFormatException -> "Escribe un
+  numero". Luego PUT /limite.
+
+  cambiarLed() (RF09): si está en 1 manda 0 y al revés, PUT /led.
+
+  compartir() (extra 2): Intent.ACTION_SEND con texto. createChooser
+  abre la lista de apps (WhatsApp, Gmail, etc.).
+
+-------------------------------------
+GraficaView.java
+-------------------------------------
+  Una vista hecha por nosotros (extiende View) para dibujar la gráfica
+  sin librerías. Se pone en el XML como
+  <com.example.monitortemp.GraficaView ... />.
+
+  - Paint es "el pincel": color y grosor. Uno azul (temperaturas), uno
+    rojo (límite) y uno gris (texto).
+  - setDatos(...) guarda los datos e invalidate() le pide a Android que
+    vuelva a dibujar (llama a onDraw).
+  - onDraw(canvas): canvas es "la hoja" donde se dibuja.
+      1. Busca la temperatura menor y mayor (incluyendo el límite) y les
+         deja 1 grado de margen.
+      2. calcularY convierte una temperatura a una altura en pixeles.
+         En pantalla el 0 está ARRIBA, por eso se resta: alto - ...
+         (más caliente = más arriba).
+      3. Dibuja la línea roja del límite.
+      4. Divide el ancho entre el número de datos (paso) y une cada
+         punto con el siguiente con drawLine.
+
+
+=====================================================================
+ RESUMEN DEL FLUJO COMPLETO (para explicarlo en la demostración)
+=====================================================================
+  1. Me registro y entro -> el backend guarda mi usuario (contraseña
+     con hash) y me da un token.
+  2. Agrego "Sensor sala" -> se guarda en la tabla dispositivos con id 1.
+  3. La ESP32 (con id 1) lee temperatureRead() y hace POST cada 5 s.
+  4. El backend la guarda en mediciones y, si pasa el límite, crea una
+     alerta.
+  5. La app cada 3 s pide el detalle y el historial y lo dibuja.
+  6. Bajo el límite -> aparece la alerta en rojo y el Toast.
+  7. Pulso Encender LED -> se guarda led=1 -> la ESP32 en su siguiente
+     POST recibe "1" y prende el LED.
