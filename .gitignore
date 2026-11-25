@@ -1,0 +1,12 @@
+# Backend
+backend/.env
+backend/monitor.db
+__pycache__/
+
+# Android
+MonitorTemp/.gradle
+MonitorTemp/.idea
+MonitorTemp/local.properties
+MonitorTemp/build
+MonitorTemp/app/build
+*.iml
