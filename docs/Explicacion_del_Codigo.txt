@@ -2,6 +2,7 @@
  EXPLICACIÓN DEL CÓDIGO - PROYECTO FINAL: MONITOR DE TEMPERATURA IoT
  App Android: MonitorTemp (Java + XML)
  Backend:     backend/app.py (Python + Flask + SQLite)
+ Cuentas:     android_login/ (PHP + MySQL en XAMPP, de la práctica de Login)
  Placa:       ESP32_MonitorTemp.ino (ESP32-C6)
 =====================================================================
 
@@ -27,11 +28,22 @@ una página web):
   librerías extra: la ESP32 trae HTTPClient y Android trae
   HttpURLConnection. Es lo más simple.
 
-¿POR QUÉ SQLITE Y NO MYSQL?
-  SQLite es una base de datos SQL de verdad, pero vive en un solo
-  archivo (monitor.db) y viene incluida en Python. No hay que instalar
-  ni configurar un servidor. Se usa el mismo SQL (CREATE TABLE, SELECT,
-  INSERT...). Si después se quiere MySQL, solo cambia la conexión.
+¿DÓNDE ENTRA LO DE MYSQL Y PHP? (práctica de Login)
+  Las CUENTAS (nombre, correo, contraseña) se guardan en MySQL con los
+  mismos PHP de la práctica: registro.php y login.php, corriendo en
+  XAMPP. La app les habla igual que en esa práctica: HttpURLConnection,
+  POST con JSON, y contesta {"success": true/false, "mensaje": ...}.
+  Lo del sensor (dispositivos, mediciones, alertas) sigue en SQLite
+  (monitor.db) dentro de Flask, porque ahí ya funcionaba.
+
+  Entonces al entrar pasan 2 cosas:
+    1. La app manda correo y contraseña a login.php -> MySQL dice si
+       son correctos.
+    2. Si sí, la app los manda a /api/login de Flask. Flask TAMBIÉN se
+       los pregunta a login.php (para que nadie pueda pedir un token
+       sin contraseña) y, si está bien, da el token para ver los
+       dispositivos.
+  La ligadura entre las dos bases es el CORREO.
 
 PALABRAS QUE VAN A SALIR
   - API REST: un conjunto de "direcciones" (rutas) a las que la app le
@@ -79,17 +91,29 @@ LAS RUTAS (@app.route)
   201...) es el código HTTP: 200 = bien, 201 = creado, 400 = datos
   malos, 401 = no autorizado, 404 = no existe.
 
-  /api/registro (POST)
-    Valida que haya nombre, que el correo tenga @ y la contraseña 6+
-    caracteres. Revisa que el correo no exista. Guarda la contraseña con
-    generate_password_hash: NO se guarda "123456", se guarda un hash
-    (un revoltijo que no se puede regresar). Eso es la "protección de
-    credenciales".
+  (Ya no hay /api/registro: el registro lo hace registro.php en MySQL.
+  Ahí la contraseña se guarda con password_hash: NO se guarda "123456",
+  se guarda un revoltijo que no se puede regresar. Eso es la
+  "protección de credenciales".)
 
   /api/login (POST)
-    Busca el correo y compara con check_password_hash. Si está bien,
-    crea un token nuevo con uuid4 (un código aleatorio), lo guarda en el
-    usuario y se lo regresa a la app.
+    Arriba del archivo está PHP_LOGIN = la dirección de login.php
+    (http://localhost/android_login/login.php, porque XAMPP está en la
+    misma PC; se puede cambiar en el .env).
+    1. Con urllib.request (viene en Python, no se instala nada) le
+       manda a login.php el mismo JSON {correo, password}. Es lo mismo
+       que hace la app con HttpURLConnection, pero desde Python.
+       json.dumps convierte el diccionario a texto y json.loads lo
+       regresa a diccionario.
+    2. Si login.php contesta success = false -> error 401.
+       Si XAMPP está apagado -> error 500 con un mensaje claro.
+    3. Busca el correo en la tabla usuarios de SQLite. Si es la primera
+       vez que entra, lo inserta (nombre y correo; password_hash va
+       vacío '' porque la contraseña ya vive en MySQL) para poder
+       ligarle sus dispositivos. Si ya existía (de la versión anterior),
+       usa ese mismo y conserva sus dispositivos.
+    4. Crea un token nuevo con uuid4 (un código aleatorio), lo guarda en
+       el usuario y se lo regresa a la app con el nombre.
 
   /api/dispositivos (GET)
     Regresa la lista de dispositivos del usuario con "en_linea".
@@ -176,18 +200,26 @@ AndroidManifest.xml
   - android:usesCleartextTraffic="true": Android bloquea por defecto
     las direcciones http:// (sin "s"). Como el backend es local y usa
     http, hay que permitirlo.
-  - Las 3 pantallas. LoginActivity tiene el intent-filter LAUNCHER, por
-    eso es la que abre primero.
+  - Las 4 pantallas (Login, Registro, Dispositivos, Detalle).
+    LoginActivity tiene el intent-filter LAUNCHER, por eso es la que
+    abre primero.
 
 -------------------------------------
 Api.java  (la clase que habla con el backend)
 -------------------------------------
-  Tiene dos variables "static" (compartidas por toda la app):
-    servidor -> "http://192.168.1.100:5000"
+  Tiene tres variables "static" (compartidas por toda la app):
+    servidor -> "http://192.168.1.100:5000"          (Flask)
     token    -> el que dio el login
+    php      -> "http://192.168.1.100/android_login/" (XAMPP, puerto 80)
 
-  peticion(metodo, ruta, json) es la única función. Todas las pantallas
-  la usan. Paso a paso:
+  peticionPhp(archivo, json): es el código de la práctica de Login,
+  puesto en una función para no repetirlo en Login y Registro. Arma la
+  URL (php + "login.php" o "registro.php"), hace POST con el JSON,
+  lee la respuesta línea por línea y la regresa como texto. Si no hay
+  conexión lanza "No hay conexion con XAMPP".
+
+  peticion(metodo, ruta, json) es la que habla con Flask. Todas las
+  demás pantallas la usan. Paso a paso:
     1. Arma la URL: servidor + ruta.
     2. HttpURLConnection abre la conexión. setRequestMethod pone GET,
        POST, PUT o DELETE. Timeouts de 5 s para no quedarse esperando
@@ -202,8 +234,7 @@ Api.java  (la clase que habla con el backend)
     7. Si el código fue de error, saca el mensaje "error" del JSON y
        lanza una Exception con él. Así la pantalla puede mostrar
        "Correo o contrasena incorrectos" directamente.
-    8. Si no hubo conexión (IOException), lanza "No hay conexion con el
-       servidor". Esto cubre el requisito de manejar cuando la red no
+    8. Si no hubo conexión (IOException), lanza "No hay conexion". Esto cubre el requisito de manejar cuando la red no
        está disponible.
 
   IMPORTANTE: Android NO deja usar internet en el hilo principal (el de
@@ -216,8 +247,8 @@ Api.java  (la clase que habla con el backend)
 LoginActivity.java + activity_login.xml
 -------------------------------------
   Layout: un ScrollView (para que se pueda bajar si sale el teclado) con
-  campos de IP, nombre, correo, contraseña, botones Entrar y
-  Registrarme, y un TextView para mensajes.
+  campos de IP, correo, contraseña, botones Entrar y Crear cuenta, y un
+  TextView para mensajes. (El nombre ya no va aquí, se pasó a Registro.)
 
   SharedPreferences "sesion" guarda datos pequeños aunque cierres la app
   (igual que en la práctica de Login): la IP, el token y el nombre.
@@ -227,17 +258,40 @@ LoginActivity.java + activity_login.xml
     - Si ya hay un token guardado, entra directo a Dispositivos (no
       pide login otra vez).
 
-  validar(esRegistro): revisa que haya IP, nombre (solo si es
-  registro), que el correo tenga @ y la contraseña 6+. Arma
-  Api.servidor = "http://" + ip + ":5000".
+  guardarIp(): revisa que haya IP y arma las dos direcciones:
+    Api.php      = "http://" + ip + "/android_login/"
+    Api.servidor = "http://" + ip + ":5000"
+  (XAMPP y Flask están en la misma PC; Apache usa el puerto 80, que no
+  se escribe, y Flask el 5000.) Guarda la IP en SharedPreferences.
 
-  registrar(): manda nombre, correo y password a /api/registro.
-  entrar(): manda correo y password a /api/login, guarda el token y
-  abre DispositivosActivity. finish() cierra el login para que el botón
-  atrás no regrese a él.
+  Botón Crear cuenta: llama guardarIp() y abre RegistroActivity con un
+  Intent (igual que btnIrRegistro en la práctica).
+
+  entrar(): revisa que el correo tenga @ y que haya contraseña. En un
+  hilo:
+    1. Manda correo y password a login.php. Si "success" es false,
+       muestra el "mensaje" del PHP ("Correo o contraseña incorrectos").
+    2. Si es true, manda lo mismo a /api/login de Flask, guarda el token
+       y el nombre (el que regresó el PHP) y abre DispositivosActivity.
+       finish() cierra el login para que el botón atrás no regrese a él.
 
   JSONObject: json.put("correo", ...) va armando {"correo": "..."} y
   json.toString() lo vuelve texto para mandarlo.
+
+-------------------------------------
+RegistroActivity.java + activity_registro.xml
+-------------------------------------
+  Es la pantalla de Registro de la práctica de Login con MySQL, casi
+  igual. Layout: título "Registro", campos nombre, correo, contraseña y
+  botón Registrarme.
+
+  registrar(): revisa que haya nombre, que el correo tenga @ y la
+  contraseña 6+. En un hilo arma el JSON {nombre, correo, password} y
+  lo manda con Api.peticionPhp("registro.php", ...). Lee "success" y
+  "mensaje" de la respuesta y muestra el mensaje en un Toast. Si salió
+  bien, finish() cierra esta pantalla y regresa al Login.
+  La IP no se pide aquí: ya quedó en Api.php cuando se pulsó Crear
+  cuenta en el Login.
 
 -------------------------------------
 DispositivosActivity.java + activity_dispositivos.xml
@@ -335,8 +389,9 @@ GraficaView.java
 =====================================================================
  RESUMEN DEL FLUJO COMPLETO (para explicarlo en la demostración)
 =====================================================================
-  1. Me registro y entro -> el backend guarda mi usuario (contraseña
-     con hash) y me da un token.
+  1. Me registro -> registro.php guarda mi usuario en MySQL (contraseña
+     con hash). Entro -> login.php revisa la contraseña y Flask (después
+     de confirmarlo con login.php) me da un token.
   2. Agrego "Sensor sala" -> se guarda en la tabla dispositivos con id 1.
   3. La ESP32 (con id 1) lee temperatureRead() y hace POST cada 5 s.
   4. El backend la guarda en mediciones y, si pasa el límite, crea una

@@ -10,15 +10,12 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
-// Clase de ayuda para hablar con el backend (API REST)
 public class Api {
 
-    public static String servidor = "";  // ej. http://192.168.1.100:5000
-    public static String token = "";     // se llena al iniciar sesion
+    public static String servidor = "";
+    public static String token = "";
+    public static String php = "";  // ej. http://192.168.1.100/android_login/ (XAMPP)
 
-    // metodo: "GET", "POST", "PUT" o "DELETE"
-    // ruta: ej. "/api/dispositivos"
-    // json: lo que se manda (o null si no se manda nada)
     public static String peticion(String metodo, String ruta, String json) throws Exception {
         int codigo;
         String respuesta;
@@ -55,7 +52,7 @@ public class Api {
             con.disconnect();
             respuesta = sb.toString();
         } catch (IOException e) {
-            throw new Exception("No hay conexion con el servidor");
+            throw new Exception("No hay conexion");
         }
 
         if (codigo >= 400) {
@@ -68,5 +65,34 @@ public class Api {
             throw new Exception(error);
         }
         return respuesta;
+    }
+
+    // Manda un JSON por POST a un archivo PHP de XAMPP (login.php o registro.php)
+    // Igual que en la practica de Login con MySQL y PHP
+    public static String peticionPhp(String archivo, String json) throws Exception {
+        try {
+            URL url = new URL(php + archivo);
+            HttpURLConnection conexion = (HttpURLConnection) url.openConnection();
+            conexion.setRequestMethod("POST");
+            conexion.setConnectTimeout(5000);
+            conexion.setReadTimeout(5000);
+            conexion.setRequestProperty("Content-Type", "application/json");
+            conexion.setDoOutput(true);
+
+            OutputStream os = conexion.getOutputStream();
+            os.write(json.getBytes("UTF-8"));
+            os.close();
+
+            BufferedReader lector = new BufferedReader(new InputStreamReader(conexion.getInputStream(), "UTF-8"));
+            String respuesta = "";
+            String linea;
+            while ((linea = lector.readLine()) != null) {
+                respuesta += linea;
+            }
+            lector.close();
+            return respuesta;
+        } catch (IOException e) {
+            throw new Exception("No hay conexion con XAMPP");
+        }
     }
 }

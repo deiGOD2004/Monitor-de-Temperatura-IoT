@@ -2,17 +2,26 @@ PROYECTO FINAL: MONITOR DE TEMPERATURA IoT
 App Android: MonitorTemp (Java + XML)
 Backend:     backend/app.py (Python + Flask + SQLite)
 Placa:       ESP32_MonitorTemp/ESP32_MonitorTemp.ino (ESP32-C6)
+Cuentas:     android_login/ (PHP + MySQL en XAMPP, de la práctica de Login)
 
 QUÉ HACE
 La ESP32-C6 manda su temperatura cada 5 s por HTTP al backend, que la guarda en
-la base de datos. La app inicia sesión, agrega dispositivos, muestra temperatura
+la base de datos. Las cuentas se guardan en MySQL con registro.php y
+login.php (XAMPP). La app tiene Login y Registro, agrega dispositivos, muestra temperatura
 actual, estadísticas, gráfica, historial, alerta por límite y prende/apaga el LED.
 
 ORDEN PARA ARRANCAR
+0) XAMPP (en la PC)
+   - XAMPP Control Panel > Start en Apache y MySQL.
+   - Copia la carpeta android_login completa a C:\xampp\htdocs\
+   - http://localhost/phpmyadmin > SQL > pega base_datos.sql > Continuar
+     (si ya la creaste en la práctica de Login, sáltate esto).
+   - Prueba: http://localhost/android_login/login.php debe mostrar {"success":false,...}
+
 1) BACKEND (en la PC)
    - Instala Python 3 (marca "Add Python to PATH").
    - En la carpeta backend: pip install -r requirements.txt
-   - Copia .env.example como .env y cambia DEVICE_KEY.
+   - Copia .env.example como .env y cambia DEVICE_KEY (PHP_LOGIN se deja igual).
    - python app.py   (deja la ventana abierta; si Windows pregunta, permite en Redes privadas)
    - ipconfig  -> anota la Dirección IPv4 (ej. 192.168.1.100)
 
@@ -21,7 +30,8 @@ ORDEN PARA ARRANCAR
    2. Si pregunta "Trust Project", elige Trust.
    3. Espera el Gradle Sync (la primera vez necesita internet).
    4. Elige tu celular o un emulador y pulsa Run ▶.
-   5. En Login escribe la IP de la PC (en emulador puede ser 10.0.2.2), registra y entra.
+   5. En Login escribe la IP de la PC (en emulador puede ser 10.0.2.2) > Crear cuenta >
+      llena Registro > Registrarme > de regreso en Login escribe correo y contraseña > Entrar.
    6. Agrega un dispositivo y anota su ID.
 
 3) ESP32-C6 (Arduino IDE)

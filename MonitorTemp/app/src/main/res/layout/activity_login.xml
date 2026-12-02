@@ -27,13 +27,6 @@
             android:inputType="text" />
 
         <EditText
-            android:id="@+id/etNombre"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="Nombre (solo para registrarte)"
-            android:inputType="textPersonName" />
-
-        <EditText
             android:id="@+id/etCorreo"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -44,7 +37,7 @@
             android:id="@+id/etPassword"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="Contrasena (min. 6)"
+            android:hint="Contrasena"
             android:inputType="textPassword" />
 
         <Button
@@ -55,10 +48,10 @@
             android:text="Entrar" />
 
         <Button
-            android:id="@+id/btnRegistrar"
+            android:id="@+id/btnIrRegistro"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Registrarme" />
+            android:text="Crear cuenta" />
 
         <TextView
             android:id="@+id/tvMensaje"

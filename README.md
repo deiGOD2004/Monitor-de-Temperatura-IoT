@@ -1,6 +1,6 @@
 # Monitor de Temperatura IoT
 
-Proyecto integrador: ESP32-C6 + API REST (Flask) + SQLite + app Android (Java).
+Proyecto integrador: ESP32-C6 + API REST (Flask) + SQLite + login con MySQL y PHP (XAMPP) + app Android (Java).
 
 La ESP32-C6 lee su sensor de temperatura y lo envía por HTTP cada 5 segundos. El backend guarda las mediciones, genera alertas cuando se pasa el límite y regresa a la placa la orden del LED. La app Android permite registrarse, iniciar sesión, administrar dispositivos, ver datos actuales e históricos con gráfica y estadísticas, configurar el límite, ver alertas, controlar el LED y compartir un reporte.
 
@@ -10,8 +10,10 @@ La ESP32-C6 lee su sensor de temperatura y lo envía por HTTP cada 5 segundos. E
 ESP32-C6 --HTTP POST JSON--> Flask API REST --> SQLite (monitor.db)
                                   ^
                                   |  HTTP + JSON + token
-                             App Android
+                             App Android --registro.php / login.php--> XAMPP (PHP + MySQL)
 ```
+
+Las cuentas de usuario viven en MySQL (`android_login/`). Flask confirma el login con `login.php` antes de entregar el token.
 
 ## Requisitos
 
@@ -21,6 +23,10 @@ ESP32-C6 --HTTP POST JSON--> Flask API REST --> SQLite (monitor.db)
 - PC, celular y placa en la misma red Wi-Fi 2.4 GHz
 
 ## Instalación y ejecución
+
+### XAMPP (cuentas)
+
+Encender Apache y MySQL, copiar `android_login/` a `C:\xampp\htdocs\` y ejecutar `base_datos.sql` en phpMyAdmin.
 
 ### Backend
 
@@ -47,8 +53,7 @@ Sin placa: `python simulador.py` (con `app.py` corriendo).
 
 | Método | Ruta | Descripción |
 |---|---|---|
-| POST | `/api/registro` | Registrar usuario |
-| POST | `/api/login` | Iniciar sesión, devuelve token |
+| POST | `/api/login` | Confirma correo/contraseña con `login.php` y devuelve token |
 | GET | `/api/dispositivos` | Listar dispositivos del usuario |
 | POST | `/api/dispositivos` | Agregar dispositivo |
 | DELETE | `/api/dispositivos/<id>` | Eliminar dispositivo |
@@ -62,7 +67,7 @@ Las rutas de la app requieren el token en el encabezado `Authorization`. La ruta
 
 ## Seguridad
 
-- Contraseñas guardadas con hash (`werkzeug.security`).
+- Contraseñas guardadas con hash en MySQL (`password_hash` / `password_verify` en PHP).
 - Token por sesión para cada usuario; cada usuario solo ve sus dispositivos.
 - Clave del dispositivo en `.env` (no se sube al repositorio; se incluye `.env.example`).
 - Validación de datos en la app y en el backend.
@@ -72,5 +77,6 @@ Las rutas de la app requieren el token en el encabezado `Authorization`. La ruta
 ```
 MonitorTemp/          Proyecto Android Studio
 backend/              API Flask, esquema SQL, simulador, .env.example
+android_login/        PHP + MySQL para registro y login (XAMPP)
 ESP32_MonitorTemp/    Sketch de la ESP32-C6
 ```

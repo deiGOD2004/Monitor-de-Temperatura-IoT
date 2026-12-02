@@ -1,11 +1,14 @@
-# Proyecto final: Monitor de Temperatura IoT (Android + Flask + ESP32-C6)
+# Proyecto final: Monitor de Temperatura IoT (Android + Flask + MySQL/PHP + ESP32-C6)
 
-**Qué hace:** la ESP32-C6 mide la temperatura cada 5 s y la manda por **HTTP** a un backend en **Flask** que la guarda en **SQLite**. La app Android (**Java + XML**) inicia sesión, administra dispositivos, muestra la temperatura actual, estadísticas, gráfica e historial, deja configurar un límite, avisa con una alerta cuando se pasa y prende/apaga el LED de la placa.
+**Qué hace:** la ESP32-C6 mide la temperatura cada 5 s y la manda por **HTTP** a un backend en **Flask** que la guarda en **SQLite**. Las cuentas de usuario se guardan en **MySQL** con los PHP de la práctica de Login (`registro.php` y `login.php` en **XAMPP**). La app Android (**Java + XML**) tiene Login y Registro, administra dispositivos, muestra la temperatura actual, estadísticas, gráfica e historial, deja configurar un límite, avisa con una alerta cuando se pasa y prende/apaga el LED de la placa.
 
 ```
 ESP32-C6 --HTTP POST (cada 5 s)--> Backend Flask (API REST) <--HTTP/JSON--> App Android
    ^   recibe "1"/"0" (LED)              |
    |_____________________________________|  guarda en SQLite (monitor.db)
+                                         |
+App Android --registro.php / login.php--> XAMPP (Apache + MySQL, BD android_login)
+Flask --login.php (confirma la cuenta antes de dar el token)--> XAMPP
 ```
 
 Carpeta del proyecto: `Proyecto_Final_Monitor_Temperatura/`
@@ -14,6 +17,7 @@ Carpeta del proyecto: `Proyecto_Final_Monitor_Temperatura/`
 Proyecto_Final_Monitor_Temperatura/
 ├── MonitorTemp/              (proyecto Android Studio)
 ├── backend/                  (app.py, schema.sql, simulador.py, requirements.txt, .env.example)
+├── android_login/            (PHP del profe: base_datos.sql, conexion.php, registro.php, login.php)
 ├── ESP32_MonitorTemp/        (sketch de la placa)
 ├── README.md
 └── LEEME.txt
@@ -23,7 +27,7 @@ Proyecto_Final_Monitor_Temperatura/
 
 | ID | Dónde |
 |---|---|
-| RF01 Registro e inicio de sesión | `LoginActivity` + `/api/registro`, `/api/login` (contraseña con hash, token) |
+| RF01 Registro e inicio de sesión | `RegistroActivity` → `registro.php` y `LoginActivity` → `login.php` (MySQL en XAMPP, contraseña con `password_hash`); luego `/api/login` de Flask da el token |
 | RF02 Registrar/consultar/administrar dispositivos | `DispositivosActivity`: agregar, ver lista, mantener presionado para borrar |
 | RF03 Datos de sensor | Sensor interno de temperatura de la ESP32-C6 (`temperatureRead()`), o `simulador.py` |
 | RF04 Guardar mediciones | Tabla `mediciones` en SQLite |
@@ -35,7 +39,19 @@ Proyecto_Final_Monitor_Temperatura/
 | RF10 Estado de conexión | "En línea" si la placa mandó datos hace menos de 15 s |
 | Extra 1 | Recomendación según la temperatura |
 | Extra 2 | Compartir reporte (WhatsApp, correo, etc.) |
-| Seguridad | Hash de contraseñas, token por usuario, clave del dispositivo en `.env`, validación de datos en app y backend |
+| Seguridad | Hash de contraseñas en MySQL (`password_hash`/`password_verify`), Flask vuelve a confirmar con `login.php` antes de dar el token, token por usuario, clave del dispositivo en `.env`, validación de datos en app y backend |
+
+---
+
+## Parte 0: XAMPP con MySQL y PHP (igual que la práctica de Login)
+
+1. Abre **XAMPP Control Panel** → **Start** en **Apache** y **MySQL** (si el Firewall pregunta: Permitir).
+2. Copia la carpeta `android_login` completa a `C:\xampp\htdocs\`.
+3. Abre `http://localhost/phpmyadmin` → pestaña **SQL** → pega `base_datos.sql` → **Continuar**.
+   (Si ya la creaste en la práctica de Login, sáltate este paso; se usa la misma base y los mismos usuarios.)
+4. Prueba en el navegador: `http://localhost/android_login/login.php` debe mostrar `{"success":false,...}`.
+
+Archivos (son los de la práctica, sin cambios): `android_login/base_datos.sql`, `conexion.php`, `registro.php`, `login.php`.
 
 ---
 
@@ -49,7 +65,7 @@ Proyecto_Final_Monitor_Temperatura/
    ```
    pip install -r requirements.txt
    ```
-4. Copia `.env.example` y renómbralo a `.env`. Cambia `DEVICE_KEY` por una clave tuya (la misma irá en el sketch).
+4. Copia `.env.example` y renómbralo a `.env`. Cambia `DEVICE_KEY` por una clave tuya (la misma irá en el sketch). `PHP_LOGIN` se deja igual.
 5. Saca la IP de tu PC: en esa misma ventana escribe `ipconfig` y copia la **Dirección IPv4** del adaptador Wi-Fi (ej. `192.168.1.100`).
 
 ### 2. Archivos
@@ -66,18 +82,21 @@ Proyecto_Final_Monitor_Temperatura/
 
 ```python
 # Backend del proyecto: API REST con Flask + SQLite
+# Las cuentas de usuario viven en MySQL (XAMPP, login.php y registro.php)
+import json
 import os
 import sqlite3
+import urllib.request
 import uuid
 from datetime import datetime
 
 from dotenv import load_dotenv
 from flask import Flask, request, jsonify
-from werkzeug.security import generate_password_hash, check_password_hash
 
 load_dotenv()
 DEVICE_KEY = os.getenv("DEVICE_KEY", "clave123")
 PUERTO = int(os.getenv("PUERTO", "5000"))
+PHP_LOGIN = os.getenv("PHP_LOGIN", "http://localhost/android_login/login.php")
 BD = "monitor.db"
 
 app = Flask(__name__)
@@ -131,43 +150,38 @@ def buscar_dispositivo(id_disp, usuario_id):
 
 # ---------- Usuarios ----------
 
-@app.route("/api/registro", methods=["POST"])
-def registro():
-    datos = request.get_json()
-    nombre = datos.get("nombre", "").strip()
-    correo = datos.get("correo", "").strip()
-    password = datos.get("password", "")
-    if nombre == "" or "@" not in correo or len(password) < 6:
-        return jsonify({"error": "Datos invalidos"}), 400
-
-    con = conectar()
-    existe = con.execute("SELECT id FROM usuarios WHERE correo = ?", (correo,)).fetchone()
-    if existe:
-        con.close()
-        return jsonify({"error": "El correo ya esta registrado"}), 400
-    con.execute("INSERT INTO usuarios (nombre, correo, password_hash) VALUES (?, ?, ?)",
-                (nombre, correo, generate_password_hash(password)))
-    con.commit()
-    con.close()
-    return jsonify({"mensaje": "Usuario registrado"}), 201
-
-
+# El registro lo hace registro.php (MySQL). Aqui solo se da el token.
 @app.route("/api/login", methods=["POST"])
 def login():
     datos = request.get_json()
     correo = datos.get("correo", "").strip()
     password = datos.get("password", "")
 
+    # Se le pregunta a login.php (XAMPP) si el correo y la contrasena son correctos
+    try:
+        cuerpo = json.dumps({"correo": correo, "password": password}).encode("utf-8")
+        peticion = urllib.request.Request(PHP_LOGIN, data=cuerpo,
+                                          headers={"Content-Type": "application/json"})
+        respuesta = json.loads(urllib.request.urlopen(peticion, timeout=5).read().decode("utf-8-sig"))
+    except Exception:
+        return jsonify({"error": "Flask no pudo conectar con XAMPP (login.php)"}), 500
+    if not respuesta.get("success"):
+        return jsonify({"error": "Correo o contrasena incorrectos"}), 401
+
+    # Si es la primera vez que entra, se crea en SQLite para ligarle sus dispositivos
     con = conectar()
     u = con.execute("SELECT * FROM usuarios WHERE correo = ?", (correo,)).fetchone()
-    if u is None or not check_password_hash(u["password_hash"], password):
-        con.close()
-        return jsonify({"error": "Correo o contrasena incorrectos"}), 401
+    if u is None:
+        cur = con.execute("INSERT INTO usuarios (nombre, correo, password_hash) VALUES (?, ?, '')",
+                          (respuesta.get("nombre", ""), correo))
+        usuario_id = cur.lastrowid
+    else:
+        usuario_id = u["id"]
     token = str(uuid.uuid4())
-    con.execute("UPDATE usuarios SET token = ? WHERE id = ?", (token, u["id"]))
+    con.execute("UPDATE usuarios SET token = ? WHERE id = ?", (token, usuario_id))
     con.commit()
     con.close()
-    return jsonify({"token": token, "nombre": u["nombre"]})
+    return jsonify({"token": token, "nombre": respuesta.get("nombre", "")})
 
 
 # ---------- Dispositivos ----------
@@ -353,6 +367,9 @@ if __name__ == "__main__":
 -- Base de datos del proyecto (SQLite)
 -- Se crea sola al correr app.py. Este archivo es la referencia.
 
+-- La contrasena NO se guarda aqui: vive en MySQL (tabla usuarios de android_login).
+-- Esta tabla solo liga el correo con sus dispositivos y su token.
+-- password_hash se queda vacio (se deja para no tener que borrar monitor.db).
 CREATE TABLE IF NOT EXISTS usuarios (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     nombre TEXT NOT NULL,
@@ -439,6 +456,8 @@ python-dotenv
 DEVICE_KEY=pon_aqui_tu_clave
 # Puerto del servidor
 PUERTO=5000
+# Direccion de login.php en XAMPP (misma PC)
+PHP_LOGIN=http://localhost/android_login/login.php
 ```
 
 ### 4. Ejecutar
@@ -455,8 +474,7 @@ La primera vez Windows pregunta por el **Firewall**: marca **Redes privadas** y 
 
 | Método | Ruta | Para qué | Token |
 |---|---|---|---|
-| POST | `/api/registro` | Crear usuario `{nombre, correo, password}` | No |
-| POST | `/api/login` | Iniciar sesión `{correo, password}` → `{token, nombre}` | No |
+| POST | `/api/login` | `{correo, password}` → Flask lo confirma con `login.php` (MySQL) → `{token, nombre}` | No |
 | GET | `/api/dispositivos` | Lista de mis dispositivos con estado | Sí |
 | POST | `/api/dispositivos` | Agregar `{nombre, ubicacion}` → `{id}` | Sí |
 | DELETE | `/api/dispositivos/<id>` | Borrar dispositivo y sus datos | Sí |
@@ -466,11 +484,12 @@ La primera vez Windows pregunta por el **Firewall**: marca **Redes privadas** y 
 | PUT | `/api/dispositivos/<id>/led` | Prender/apagar `{led: 1 o 0}` | Sí |
 | POST | `/api/esp32/medicion` | La ESP32 manda `{dispositivo_id, clave, temperatura}` y recibe `1`/`0` | Clave del `.env` |
 
-El token va en el encabezado `Authorization`.
+El token va en el encabezado `Authorization`. El registro ya no es de Flask: lo hace `registro.php`.
 
 ### Base de datos
 
-- **usuarios**: id, nombre, correo, password_hash, token
+- **usuarios** (SQLite): id, nombre, correo, password_hash (queda vacío), token. La contraseña vive en MySQL.
+- **usuarios** (MySQL `android_login`): id, nombre, correo, password, fecha_registro
 - **dispositivos**: id, usuario_id, nombre, ubicacion, limite, led, ultima_conexion
 - **mediciones**: id, dispositivo_id, temperatura, fecha
 - **alertas**: id, dispositivo_id, mensaje, fecha
@@ -498,10 +517,12 @@ El token va en el encabezado `Authorization`.
 - `app/src/main/AndroidManifest.xml` (modificar)
 - `app/src/main/java/com/example/monitortemp/Api.java` (nuevo)
 - `app/src/main/java/com/example/monitortemp/LoginActivity.java` (nuevo)
+- `app/src/main/java/com/example/monitortemp/RegistroActivity.java` (nuevo)
 - `app/src/main/java/com/example/monitortemp/DispositivosActivity.java` (nuevo)
 - `app/src/main/java/com/example/monitortemp/DetalleActivity.java` (nuevo)
 - `app/src/main/java/com/example/monitortemp/GraficaView.java` (nuevo)
 - `app/src/main/res/layout/activity_login.xml` (nuevo)
+- `app/src/main/res/layout/activity_registro.xml` (nuevo)
 - `app/src/main/res/layout/activity_dispositivos.xml` (nuevo)
 - `app/src/main/res/layout/activity_detalle.xml` (nuevo)
 
@@ -537,6 +558,7 @@ Lo importante: el permiso `INTERNET`, `usesCleartextTraffic="true"` (para usar `
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".RegistroActivity" />
         <activity android:name=".DispositivosActivity" />
         <activity android:name=".DetalleActivity" />
     </application>
@@ -559,15 +581,12 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
-// Clase de ayuda para hablar con el backend (API REST)
 public class Api {
 
-    public static String servidor = "";  // ej. http://192.168.1.100:5000
-    public static String token = "";     // se llena al iniciar sesion
+    public static String servidor = "";
+    public static String token = "";
+    public static String php = "";  // ej. http://192.168.1.100/android_login/ (XAMPP)
 
-    // metodo: "GET", "POST", "PUT" o "DELETE"
-    // ruta: ej. "/api/dispositivos"
-    // json: lo que se manda (o null si no se manda nada)
     public static String peticion(String metodo, String ruta, String json) throws Exception {
         int codigo;
         String respuesta;
@@ -604,7 +623,7 @@ public class Api {
             con.disconnect();
             respuesta = sb.toString();
         } catch (IOException e) {
-            throw new Exception("No hay conexion con el servidor");
+            throw new Exception("No hay conexion");
         }
 
         if (codigo >= 400) {
@@ -617,6 +636,35 @@ public class Api {
             throw new Exception(error);
         }
         return respuesta;
+    }
+
+    // Manda un JSON por POST a un archivo PHP de XAMPP (login.php o registro.php)
+    // Igual que en la practica de Login con MySQL y PHP
+    public static String peticionPhp(String archivo, String json) throws Exception {
+        try {
+            URL url = new URL(php + archivo);
+            HttpURLConnection conexion = (HttpURLConnection) url.openConnection();
+            conexion.setRequestMethod("POST");
+            conexion.setConnectTimeout(5000);
+            conexion.setReadTimeout(5000);
+            conexion.setRequestProperty("Content-Type", "application/json");
+            conexion.setDoOutput(true);
+
+            OutputStream os = conexion.getOutputStream();
+            os.write(json.getBytes("UTF-8"));
+            os.close();
+
+            BufferedReader lector = new BufferedReader(new InputStreamReader(conexion.getInputStream(), "UTF-8"));
+            String respuesta = "";
+            String linea;
+            while ((linea = lector.readLine()) != null) {
+                respuesta += linea;
+            }
+            lector.close();
+            return respuesta;
+        } catch (IOException e) {
+            throw new Exception("No hay conexion con XAMPP");
+        }
     }
 }
 ```
@@ -639,7 +687,7 @@ import org.json.JSONObject;
 
 public class LoginActivity extends AppCompatActivity {
 
-    EditText etServidor, etNombre, etCorreo, etPassword;
+    EditText etServidor, etCorreo, etPassword;
     TextView tvMensaje;
     SharedPreferences prefs;
 
@@ -649,12 +697,11 @@ public class LoginActivity extends AppCompatActivity {
         setContentView(R.layout.activity_login);
 
         etServidor = findViewById(R.id.etServidor);
-        etNombre = findViewById(R.id.etNombre);
         etCorreo = findViewById(R.id.etCorreo);
         etPassword = findViewById(R.id.etPassword);
         tvMensaje = findViewById(R.id.tvMensaje);
         Button btnEntrar = findViewById(R.id.btnEntrar);
-        Button btnRegistrar = findViewById(R.id.btnRegistrar);
+        Button btnIrRegistro = findViewById(R.id.btnIrRegistro);
 
         prefs = getSharedPreferences("sesion", MODE_PRIVATE);
         etServidor.setText(prefs.getString("ip", ""));
@@ -669,69 +716,65 @@ public class LoginActivity extends AppCompatActivity {
         }
 
         btnEntrar.setOnClickListener(v -> entrar());
-        btnRegistrar.setOnClickListener(v -> registrar());
+
+        // Abre la pantalla de Registro (como en la practica de Login con MySQL)
+        btnIrRegistro.setOnClickListener(v -> {
+            if (guardarIp()) {
+                startActivity(new Intent(LoginActivity.this, RegistroActivity.class));
+            }
+        });
     }
 
-    // Revisa los campos y prepara la direccion del servidor
-    private boolean validar(boolean esRegistro) {
+    // Guarda la IP de la PC y arma las dos direcciones:
+    // XAMPP (PHP + MySQL) en el puerto 80 y Flask en el puerto 5000
+    private boolean guardarIp() {
         String ip = etServidor.getText().toString().trim();
-        String correo = etCorreo.getText().toString().trim();
-        String password = etPassword.getText().toString();
-
         if (ip.equals("")) {
             tvMensaje.setText("Escribe la IP del servidor");
             return false;
         }
-        if (esRegistro && etNombre.getText().toString().trim().equals("")) {
-            tvMensaje.setText("Escribe tu nombre para registrarte");
-            return false;
-        }
-        if (!correo.contains("@")) {
-            tvMensaje.setText("Correo no valido");
-            return false;
-        }
-        if (password.length() < 6) {
-            tvMensaje.setText("La contrasena debe tener al menos 6 caracteres");
-            return false;
-        }
+        Api.php = "http://" + ip + "/android_login/";
         Api.servidor = "http://" + ip + ":5000";
         prefs.edit().putString("ip", ip).apply();
         return true;
     }
 
-    private void registrar() {
-        if (!validar(true)) return;
-        tvMensaje.setText("Registrando...");
-        new Thread(() -> {
-            try {
-                JSONObject json = new JSONObject();
-                json.put("nombre", etNombre.getText().toString().trim());
-                json.put("correo", etCorreo.getText().toString().trim());
-                json.put("password", etPassword.getText().toString());
-                Api.peticion("POST", "/api/registro", json.toString());
-                runOnUiThread(() -> tvMensaje.setText("Registro exitoso, ahora pulsa Entrar"));
-            } catch (Exception e) {
-                runOnUiThread(() -> tvMensaje.setText(e.getMessage()));
-            }
-        }).start();
-    }
-
     private void entrar() {
-        if (!validar(false)) return;
+        if (!guardarIp()) return;
+        String correo = etCorreo.getText().toString().trim();
+        String password = etPassword.getText().toString();
+        if (!correo.contains("@")) {
+            tvMensaje.setText("Correo no valido");
+            return;
+        }
+        if (password.equals("")) {
+            tvMensaje.setText("Escribe tu contrasena");
+            return;
+        }
         tvMensaje.setText("Entrando...");
+
         new Thread(() -> {
             try {
                 JSONObject json = new JSONObject();
-                json.put("correo", etCorreo.getText().toString().trim());
-                json.put("password", etPassword.getText().toString());
-                String respuesta = Api.peticion("POST", "/api/login", json.toString());
+                json.put("correo", correo);
+                json.put("password", password);
 
+                // 1) Login con MySQL y PHP (login.php de XAMPP)
+                String respuestaPhp = Api.peticionPhp("login.php", json.toString());
+                JSONObject php = new JSONObject(respuestaPhp);
+                if (!php.getBoolean("success")) {
+                    runOnUiThread(() -> tvMensaje.setText(php.optString("mensaje")));
+                    return;
+                }
+
+                // 2) Flask da el token para ver los dispositivos
+                String respuesta = Api.peticion("POST", "/api/login", json.toString());
                 JSONObject datos = new JSONObject(respuesta);
                 Api.token = datos.getString("token");
                 prefs.edit()
                         .putString("token", Api.token)
                         .putString("servidor", Api.servidor)
-                        .putString("nombre", datos.getString("nombre"))
+                        .putString("nombre", php.getString("nombre"))
                         .apply();
                 runOnUiThread(this::irADispositivos);
             } catch (Exception e) {
@@ -743,6 +786,76 @@ public class LoginActivity extends AppCompatActivity {
     private void irADispositivos() {
         startActivity(new Intent(this, DispositivosActivity.class));
         finish();
+    }
+}
+```
+
+#### `java/com/example/monitortemp/RegistroActivity.java`
+
+```java
+package com.example.monitortemp;
+
+import android.os.Bundle;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.Toast;
+
+import androidx.appcompat.app.AppCompatActivity;
+
+import org.json.JSONObject;
+
+// Pantalla de Registro: guarda el usuario en MySQL con registro.php (XAMPP)
+public class RegistroActivity extends AppCompatActivity {
+
+    EditText etNombre, etCorreo, etPassword;
+    Button btnRegistrar;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_registro);
+
+        etNombre = findViewById(R.id.etNombre);
+        etCorreo = findViewById(R.id.etCorreo);
+        etPassword = findViewById(R.id.etPassword);
+        btnRegistrar = findViewById(R.id.btnRegistrar);
+
+        btnRegistrar.setOnClickListener(v -> registrar());
+    }
+
+    private void registrar() {
+        String nombre = etNombre.getText().toString().trim();
+        String correo = etCorreo.getText().toString().trim();
+        String password = etPassword.getText().toString();
+
+        if (nombre.equals("") || !correo.contains("@") || password.length() < 6) {
+            Toast.makeText(this, "Llena todo (contrasena de minimo 6)", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        new Thread(() -> {
+            try {
+                JSONObject datos = new JSONObject();
+                datos.put("nombre", nombre);
+                datos.put("correo", correo);
+                datos.put("password", password);
+
+                String respuesta = Api.peticionPhp("registro.php", datos.toString());
+                JSONObject json = new JSONObject(respuesta);
+                boolean success = json.getBoolean("success");
+                String mensaje = json.getString("mensaje");
+
+                runOnUiThread(() -> {
+                    Toast.makeText(RegistroActivity.this, mensaje, Toast.LENGTH_SHORT).show();
+                    if (success) {
+                        finish(); // regresa al Login
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() ->
+                        Toast.makeText(RegistroActivity.this, "Error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }).start();
     }
 }
 ```
@@ -1261,13 +1374,6 @@ public class GraficaView extends View {
             android:inputType="text" />
 
         <EditText
-            android:id="@+id/etNombre"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="Nombre (solo para registrarte)"
-            android:inputType="textPersonName" />
-
-        <EditText
             android:id="@+id/etCorreo"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -1278,7 +1384,7 @@ public class GraficaView extends View {
             android:id="@+id/etPassword"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="Contrasena (min. 6)"
+            android:hint="Contrasena"
             android:inputType="textPassword" />
 
         <Button
@@ -1289,10 +1395,10 @@ public class GraficaView extends View {
             android:text="Entrar" />
 
         <Button
-            android:id="@+id/btnRegistrar"
+            android:id="@+id/btnIrRegistro"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Registrarme" />
+            android:text="Crear cuenta" />
 
         <TextView
             android:id="@+id/tvMensaje"
@@ -1303,6 +1409,56 @@ public class GraficaView extends View {
             android:textSize="16sp" />
     </LinearLayout>
 </ScrollView>
+```
+
+#### `res/layout/activity_registro.xml`
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:gravity="center"
+    android:padding="24dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Registro"
+        android:textSize="28sp"
+        android:textStyle="bold"
+        android:layout_marginBottom="24dp" />
+
+    <EditText
+        android:id="@+id/etNombre"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="Nombre"
+        android:inputType="textPersonName" />
+
+    <EditText
+        android:id="@+id/etCorreo"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="Correo"
+        android:inputType="textEmailAddress" />
+
+    <EditText
+        android:id="@+id/etPassword"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="Contrasena (min. 6)"
+        android:inputType="textPassword" />
+
+    <Button
+        android:id="@+id/btnRegistrar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:text="Registrarme" />
+
+</LinearLayout>
 ```
 
 #### `res/layout/activity_dispositivos.xml`
@@ -1583,9 +1739,9 @@ void loop() {
 
 ## 4. Cómo ejecutar todo y qué se debe ver (flujo de la demostración)
 
-1. PC: `python app.py` (Parte A).
+1. PC: XAMPP con Apache y MySQL encendidos (Parte 0) y `python app.py` (Parte A).
 2. App en tu Galaxy S25+ (Run ▶ con el cable USB y depuración USB activada) o en el emulador.
-3. **Login**: escribe la IP de la PC, nombre, correo y contraseña → **Registrarme** → "Registro exitoso" → **Entrar**.
+3. **Login**: escribe la IP de la PC → **Crear cuenta** → en **Registro** llena nombre, correo y contraseña → **Registrarme** → "Usuario registrado" y regresa al Login → escribe correo y contraseña → **Entrar**. En phpMyAdmin → `android_login` → `usuarios` aparece la cuenta con la contraseña cifrada.
 4. **Dispositivos**: escribe "Sensor sala" / "Casa" → **Agregar** → sale "Agregado con ID 1". Aparece en la lista como *Desconectado*.
 5. Pon ese ID en el sketch y súbelo a la ESP32 (o corre `python simulador.py` en otra ventana).
 6. Pulsa **Actualizar**: ahora dice *En línea*. Tócalo.
@@ -1601,7 +1757,10 @@ void loop() {
 
 | Problema | Solución |
 |---|---|
-| App: "No hay conexion con el servidor" | Revisa la IP (`ipconfig`), que `app.py` esté corriendo y que el celular esté en el mismo Wi-Fi. |
+| App: "No hay conexion con XAMPP" | Apache apagado en XAMPP o falta copiar `android_login` a `C:\xampp\htdocs\`. |
+| App: "Flask no pudo conectar con XAMPP (login.php)" | XAMPP apagado o `PHP_LOGIN` mal en `.env`. |
+| Registro: "No se pudo registrar el usuario" | Ese correo ya existe en MySQL; usa otro o entra con él. |
+| App: "No hay conexion" | Revisa la IP (`ipconfig`), que `app.py` esté corriendo y que el celular esté en el mismo Wi-Fi. |
 | Funciona en la PC pero no desde el celular/ESP32 | Permite Python en el Firewall de Windows (Redes privadas). |
 | `pip` no se reconoce | Reinstala Python marcando **Add Python to PATH**, o usa `py -m pip install -r requirements.txt`. |
 | ESP32: `Error al enviar. Codigo: -1` | IP o puerto mal en `SERVIDOR`, o el Firewall bloquea. |

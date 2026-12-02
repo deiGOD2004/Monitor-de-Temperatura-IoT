@@ -1,6 +1,9 @@
 -- Base de datos del proyecto (SQLite)
 -- Se crea sola al correr app.py. Este archivo es la referencia.
 
+-- La contrasena NO se guarda aqui: vive en MySQL (tabla usuarios de android_login).
+-- Esta tabla solo liga el correo con sus dispositivos y su token.
+-- password_hash se queda vacio (se deja para no tener que borrar monitor.db).
 CREATE TABLE IF NOT EXISTS usuarios (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     nombre TEXT NOT NULL,

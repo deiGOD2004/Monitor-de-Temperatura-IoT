@@ -1,16 +1,19 @@
 # Backend del proyecto: API REST con Flask + SQLite
+# Las cuentas de usuario viven en MySQL (XAMPP, login.php y registro.php)
+import json
 import os
 import sqlite3
+import urllib.request
 import uuid
 from datetime import datetime
 
 from dotenv import load_dotenv
 from flask import Flask, request, jsonify
-from werkzeug.security import generate_password_hash, check_password_hash
 
 load_dotenv()
 DEVICE_KEY = os.getenv("DEVICE_KEY", "clave123")
 PUERTO = int(os.getenv("PUERTO", "5000"))
+PHP_LOGIN = os.getenv("PHP_LOGIN", "http://localhost/android_login/login.php")
 BD = "monitor.db"
 
 app = Flask(__name__)
@@ -64,43 +67,38 @@ def buscar_dispositivo(id_disp, usuario_id):
 
 # ---------- Usuarios ----------
 
-@app.route("/api/registro", methods=["POST"])
-def registro():
-    datos = request.get_json()
-    nombre = datos.get("nombre", "").strip()
-    correo = datos.get("correo", "").strip()
-    password = datos.get("password", "")
-    if nombre == "" or "@" not in correo or len(password) < 6:
-        return jsonify({"error": "Datos invalidos"}), 400
-
-    con = conectar()
-    existe = con.execute("SELECT id FROM usuarios WHERE correo = ?", (correo,)).fetchone()
-    if existe:
-        con.close()
-        return jsonify({"error": "El correo ya esta registrado"}), 400
-    con.execute("INSERT INTO usuarios (nombre, correo, password_hash) VALUES (?, ?, ?)",
-                (nombre, correo, generate_password_hash(password)))
-    con.commit()
-    con.close()
-    return jsonify({"mensaje": "Usuario registrado"}), 201
-
-
+# El registro lo hace registro.php (MySQL). Aqui solo se da el token.
 @app.route("/api/login", methods=["POST"])
 def login():
     datos = request.get_json()
     correo = datos.get("correo", "").strip()
     password = datos.get("password", "")
 
+    # Se le pregunta a login.php (XAMPP) si el correo y la contrasena son correctos
+    try:
+        cuerpo = json.dumps({"correo": correo, "password": password}).encode("utf-8")
+        peticion = urllib.request.Request(PHP_LOGIN, data=cuerpo,
+                                          headers={"Content-Type": "application/json"})
+        respuesta = json.loads(urllib.request.urlopen(peticion, timeout=5).read().decode("utf-8-sig"))
+    except Exception:
+        return jsonify({"error": "Flask no pudo conectar con XAMPP (login.php)"}), 500
+    if not respuesta.get("success"):
+        return jsonify({"error": "Correo o contrasena incorrectos"}), 401
+
+    # Si es la primera vez que entra, se crea en SQLite para ligarle sus dispositivos
     con = conectar()
     u = con.execute("SELECT * FROM usuarios WHERE correo = ?", (correo,)).fetchone()
-    if u is None or not check_password_hash(u["password_hash"], password):
-        con.close()
-        return jsonify({"error": "Correo o contrasena incorrectos"}), 401
+    if u is None:
+        cur = con.execute("INSERT INTO usuarios (nombre, correo, password_hash) VALUES (?, ?, '')",
+                          (respuesta.get("nombre", ""), correo))
+        usuario_id = cur.lastrowid
+    else:
+        usuario_id = u["id"]
     token = str(uuid.uuid4())
-    con.execute("UPDATE usuarios SET token = ? WHERE id = ?", (token, u["id"]))
+    con.execute("UPDATE usuarios SET token = ? WHERE id = ?", (token, usuario_id))
     con.commit()
     con.close()
-    return jsonify({"token": token, "nombre": u["nombre"]})
+    return jsonify({"token": token, "nombre": respuesta.get("nombre", "")})
 
 
 # ---------- Dispositivos ----------

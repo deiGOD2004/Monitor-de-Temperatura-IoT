@@ -13,7 +13,7 @@ import org.json.JSONObject;
 
 public class LoginActivity extends AppCompatActivity {
 
-    EditText etServidor, etNombre, etCorreo, etPassword;
+    EditText etServidor, etCorreo, etPassword;
     TextView tvMensaje;
     SharedPreferences prefs;
 
@@ -23,12 +23,11 @@ public class LoginActivity extends AppCompatActivity {
         setContentView(R.layout.activity_login);
 
         etServidor = findViewById(R.id.etServidor);
-        etNombre = findViewById(R.id.etNombre);
         etCorreo = findViewById(R.id.etCorreo);
         etPassword = findViewById(R.id.etPassword);
         tvMensaje = findViewById(R.id.tvMensaje);
         Button btnEntrar = findViewById(R.id.btnEntrar);
-        Button btnRegistrar = findViewById(R.id.btnRegistrar);
+        Button btnIrRegistro = findViewById(R.id.btnIrRegistro);
 
         prefs = getSharedPreferences("sesion", MODE_PRIVATE);
         etServidor.setText(prefs.getString("ip", ""));
@@ -43,69 +42,65 @@ public class LoginActivity extends AppCompatActivity {
         }
 
         btnEntrar.setOnClickListener(v -> entrar());
-        btnRegistrar.setOnClickListener(v -> registrar());
+
+        // Abre la pantalla de Registro (como en la practica de Login con MySQL)
+        btnIrRegistro.setOnClickListener(v -> {
+            if (guardarIp()) {
+                startActivity(new Intent(LoginActivity.this, RegistroActivity.class));
+            }
+        });
     }
 
-    // Revisa los campos y prepara la direccion del servidor
-    private boolean validar(boolean esRegistro) {
+    // Guarda la IP de la PC y arma las dos direcciones:
+    // XAMPP (PHP + MySQL) en el puerto 80 y Flask en el puerto 5000
+    private boolean guardarIp() {
         String ip = etServidor.getText().toString().trim();
-        String correo = etCorreo.getText().toString().trim();
-        String password = etPassword.getText().toString();
-
         if (ip.equals("")) {
             tvMensaje.setText("Escribe la IP del servidor");
             return false;
         }
-        if (esRegistro && etNombre.getText().toString().trim().equals("")) {
-            tvMensaje.setText("Escribe tu nombre para registrarte");
-            return false;
-        }
-        if (!correo.contains("@")) {
-            tvMensaje.setText("Correo no valido");
-            return false;
-        }
-        if (password.length() < 6) {
-            tvMensaje.setText("La contrasena debe tener al menos 6 caracteres");
-            return false;
-        }
+        Api.php = "http://" + ip + "/android_login/";
         Api.servidor = "http://" + ip + ":5000";
         prefs.edit().putString("ip", ip).apply();
         return true;
     }
 
-    private void registrar() {
-        if (!validar(true)) return;
-        tvMensaje.setText("Registrando...");
-        new Thread(() -> {
-            try {
-                JSONObject json = new JSONObject();
-                json.put("nombre", etNombre.getText().toString().trim());
-                json.put("correo", etCorreo.getText().toString().trim());
-                json.put("password", etPassword.getText().toString());
-                Api.peticion("POST", "/api/registro", json.toString());
-                runOnUiThread(() -> tvMensaje.setText("Registro exitoso, ahora pulsa Entrar"));
-            } catch (Exception e) {
-                runOnUiThread(() -> tvMensaje.setText(e.getMessage()));
-            }
-        }).start();
-    }
-
     private void entrar() {
-        if (!validar(false)) return;
+        if (!guardarIp()) return;
+        String correo = etCorreo.getText().toString().trim();
+        String password = etPassword.getText().toString();
+        if (!correo.contains("@")) {
+            tvMensaje.setText("Correo no valido");
+            return;
+        }
+        if (password.equals("")) {
+            tvMensaje.setText("Escribe tu contrasena");
+            return;
+        }
         tvMensaje.setText("Entrando...");
+
         new Thread(() -> {
             try {
                 JSONObject json = new JSONObject();
-                json.put("correo", etCorreo.getText().toString().trim());
-                json.put("password", etPassword.getText().toString());
-                String respuesta = Api.peticion("POST", "/api/login", json.toString());
+                json.put("correo", correo);
+                json.put("password", password);
 
+                // 1) Login con MySQL y PHP (login.php de XAMPP)
+                String respuestaPhp = Api.peticionPhp("login.php", json.toString());
+                JSONObject php = new JSONObject(respuestaPhp);
+                if (!php.getBoolean("success")) {
+                    runOnUiThread(() -> tvMensaje.setText(php.optString("mensaje")));
+                    return;
+                }
+
+                // 2) Flask da el token para ver los dispositivos
+                String respuesta = Api.peticion("POST", "/api/login", json.toString());
                 JSONObject datos = new JSONObject(respuesta);
                 Api.token = datos.getString("token");
                 prefs.edit()
                         .putString("token", Api.token)
                         .putString("servidor", Api.servidor)
-                        .putString("nombre", datos.getString("nombre"))
+                        .putString("nombre", php.getString("nombre"))
                         .apply();
                 runOnUiThread(this::irADispositivos);
             } catch (Exception e) {
